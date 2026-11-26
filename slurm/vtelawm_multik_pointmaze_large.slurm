@@ -18,13 +18,13 @@ conda activate telawm
 SEED=0
 TASK=pointmaze-large-navigate-v0
 IQL_CHECKPOINT=${IQL_CHECKPOINT:-output/train/iql_${TASK}_${SEED}/models/latest.pt}
-RUN_SUFFIX=multik_film
+RUN_SUFFIX=multik_filmAll
 # Fixed K used for periodic rollouts. Offline batches sample all four horizons.
 EVAL_K=100
 
 common_args=(
     "task=$TASK" obs=state agent=telawm "seed=$SEED" compile=false cudagraphs=false
-    telawm.k_conditioning=film telawm.latent_dim=2 telawm.learned_prior=true telawm.beta_kl=0.004
+    telawm.latent_dim=2 telawm.learned_prior=true telawm.beta_kl=0.004
     telawm.planning_steps=2 telawm.subgoal_state=first telawm.n_sg_samples=128
     telawm.subgoal_reached_threshold=3 telawm.goal_vicinity_threshold=30
     telawm.pretrained_vf=true "telawm.vf_chkpt=$IQL_CHECKPOINT"

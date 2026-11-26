@@ -14,13 +14,13 @@ from omegaconf import OmegaConf
 from tensordict import TensorDict, from_modules
 
 from agents.modules.actor_critic import Actor, QNetwork, VNetwork
-from agents.modules.lam import LatentActionModel
+from agents.modules.lam import FiLM, LatentActionModel
 from agents.telawm import TeLAWM
 from common.buffer import Buffer
 from common.utils.parser import cfg_to_dataclass
 
 
-def config(conditioned=True):
+def config():
     cfg = cfg_to_dataclass(OmegaConf.load(Path(__file__).resolve().parents[1] / 'config.yaml'))
     cfg.agent, cfg.obs_shape, cfg.action_dim = 'telawm', (2,), 2
     cfg.compile = cfg.cudagraphs = False
@@ -29,7 +29,7 @@ def config(conditioned=True):
     cfg.reward = 'unsupervised'
     cfg.batch_size, cfg.data_episode_length = 1024, 8
     cfg.arch_mlp['h_dim'] = 16
-    cfg.telawm.update(k_conditioning="film" if conditioned else "no", train_k_values=[2, 4, 7], lam_timescale=2,
+    cfg.telawm.update(train_k_values=[2, 4, 7], lam_timescale=2,
                       h_dim=16, latent_dim=2, n_sg_samples=8, pretrained_vf=True, pretrained_policy=True)
     return cfg
 
@@ -54,10 +54,11 @@ class VariableTimescaleTests(unittest.TestCase):
         torch.set_num_threads(1)
 
     def test_pairs_stay_in_episode_and_have_exact_k(self):
-        for conditioned in (False, True):
+        for horizons in ([2], [2, 4, 7]):
             for lazy in (False, True):
-                with self.subTest(conditioned=conditioned, lazy=lazy):
-                    cfg = config(conditioned)
+                with self.subTest(horizons=horizons, lazy=lazy):
+                    cfg = config()
+                    cfg.telawm["train_k_values"] = horizons
                     cfg.buffer_lazy_gather = lazy
                     # Each observation records its episode ID and time index.
                     obs = torch.stack([torch.arange(4).repeat_interleave(9), torch.arange(9).repeat(4)], dim=-1).float()
@@ -73,35 +74,21 @@ class VariableTimescaleTests(unittest.TestCase):
                     torch.testing.assert_close(start[:, 0], end[:, 0])
                     torch.testing.assert_close(end[:, 1] - start[:, 1], k.float())
                     self.assertTrue((end[:, 1] <= 8).all())
-                    expected = cfg.telawm['train_k_values'] if conditioned else [2]
-                    self.assertEqual(sorted(k.unique().tolist()), expected)
-                    if conditioned:
-                        counts = torch.stack([(k == value).sum() for value in expected])
-                        self.assertTrue((counts > cfg.batch_size / len(expected) * 0.75).all())
+                    self.assertEqual(sorted(k.unique().tolist()), horizons)
+                    if len(horizons) > 1:
+                        counts = torch.stack([(k == value).sum() for value in horizons])
+                        self.assertTrue((counts > cfg.batch_size / len(horizons) * 0.75).all())
                         self.assertTrue((start[k == 2, 1] >= 5).any())
 
-    def test_concat_reaches_all_networks_and_loss_gradients(self):
+    def test_per_k_losses(self):
         cfg = config()
-        cfg.telawm["k_conditioning"] = "concat"
         lam = LatentActionModel(cfg)
         obs, target = torch.randn(6, 2), torch.randn(6, 2)
         k = torch.tensor([2, 4, 7, 2, 4, 7]).view(-1, 1)
-        inputs = {}
-        handles = [module.register_forward_pre_hook(
-            lambda module, args, name=name: inputs.update({name: args[0].detach().clone()}))
-            for name, module in [('posterior', lam.encoder), ('decoder', lam.decoder), ('prior', lam.prior_policy)]]
         losses = lam.losses(obs, target, k=k)
-        for handle in handles:
-            handle.remove()
-        for value in inputs.values():
-            torch.testing.assert_close(value[:, -1], k.flatten().float() / 7)
         for metric in ('recon', 'kl'):
             torch.testing.assert_close(losses[f'lam_{metric}'],
                 torch.stack([losses[f'lam_{metric}_k{value}'] for value in [2, 4, 7]]).mean())
-        losses['lam_loss'].backward()
-        for module in (lam.encoder, lam.decoder, lam.prior_policy):
-            self.assertTrue(torch.isfinite(module[0].weight.grad).all())
-            self.assertGreater(module[0].weight.grad[:, -1].abs().sum().item(), 0)
         # Missing horizons in a small batch must not produce NaN diagnostics.
         self.assertTrue(all(torch.isfinite(v) for v in lam.losses(obs, target, k=torch.full_like(k, 2)).values()))
         scalar_losses = lam.losses(obs, target, k=2)
@@ -112,16 +99,19 @@ class VariableTimescaleTests(unittest.TestCase):
         lam = LatentActionModel(cfg)
         obs, target, z = torch.randn(3, 2), torch.randn(3, 2), torch.randn(3, 2)
         k = torch.tensor([2, 4, 7])
-        encoder_input = torch.cat([obs, target], dim=-1)
-        decoder_input = torch.cat([obs, z], dim=-1)
-        q = lam.inverse_dynamics(obs, target, k=k)
-        p = lam.policy(obs, k=k)
-        torch.testing.assert_close(q["mu"], lam.encoder(encoder_input).chunk(2, -1)[0])
-        torch.testing.assert_close(p["p_mu"], lam.prior_policy(obs).chunk(2, -1)[0])
-        torch.testing.assert_close(lam.forward_dynamics(obs, z, k=k), lam.decoder(decoder_input))
-
+        heads = []
+        for network in (lam.encoder, lam.decoder, lam.prior_policy):
+            self.assertIsInstance(network[-1], torch.nn.Linear)
+            self.assertEqual(len(network), 17)
+            for i in range(0, 16, 4):
+                norm, film = network[i + 2], network[i + 3]
+                self.assertIsInstance(norm, torch.nn.LayerNorm)
+                self.assertFalse(norm.elementwise_affine)
+                self.assertIsInstance(film, FiLM)
+                h = torch.randn(3, cfg.telawm['h_dim'])
+                torch.testing.assert_close(film(h, k[:, None] / 7), h, rtol=0, atol=0)
+                heads.append(film)
         with ExitStack() as stack:
-            heads = (lam.encoder_film, lam.decoder_film, lam.prior_film)
             calls = [stack.enter_context(patch.object(head, 'forward', wraps=head.forward)) for head in heads]
             lam.losses(obs, target, k=k)["lam_loss"].backward()
             for head, forward in zip(heads, calls):
@@ -136,14 +126,8 @@ class VariableTimescaleTests(unittest.TestCase):
             self.assertFalse(torch.equal(short, long))
 
     def test_checkpoint_planning_and_frozen_iql(self):
-        for mode in ("film", "concat"):
-            with self.subTest(mode=mode):
-                self.check_checkpoint_planning_and_frozen_iql(mode)
-
-    def check_checkpoint_planning_and_frozen_iql(self, mode):
         with TemporaryDirectory() as directory:
             cfg = config()
-            cfg.telawm["k_conditioning"] = mode
             agent = cpu_agent(cfg, directory)
             frozen = {name: {key: value.detach().clone() for key, value in getattr(agent, name).named_parameters()}
                       for name in ('pi', 'vf', 'qnet_params')}
@@ -155,16 +139,7 @@ class VariableTimescaleTests(unittest.TestCase):
                     torch.testing.assert_close(dict(getattr(agent, name).named_parameters())[key], value, rtol=0, atol=0)
             checkpoint = Path(directory) / 'latest.pt'
             agent.save(checkpoint)
-            if mode == "concat":
-                # Older multi-K checkpoints did not record a conditioning architecture.
-                state = torch.load(checkpoint)
-                state["lam_conditioning"]["k_conditioned"] = True
-                del state["lam_conditioning"]["k_conditioning"], state["lam_conditioning"]["film_hidden_dim"]
-                torch.save(state, checkpoint)
-                with self.assertRaisesRegex(ValueError, "k_conditioning"):
-                    cpu_agent(config(), directory).load(checkpoint)
             cfg = config()
-            cfg.telawm["k_conditioning"] = mode
             cfg.telawm['train_k_values'] = [1, 100]  # loading must restore the original scale and supported K
             restored = cpu_agent(cfg, directory)
             restored.load(checkpoint)
@@ -185,44 +160,6 @@ class VariableTimescaleTests(unittest.TestCase):
             torch.testing.assert_close(restored.lam(obs, goal, True, 2)['next_obs_pred'],
                                        agent.lam(obs, goal, True, k=2)['next_obs_pred'])
 
-    def test_legacy_two_setting_checkpoints(self):
-        with TemporaryDirectory() as directory:
-            checkpoint = Path(directory) / 'legacy.pt'
-            for mode in ("no", "film"):
-                with self.subTest(mode=mode):
-                    cfg = config(conditioned=(mode != "no"))
-                    agent = cpu_agent(cfg, directory)
-                    agent.save(checkpoint)
-                    state = torch.load(checkpoint)
-                    # The old config could name FiLM even when its switch disabled K.
-                    state["lam_conditioning"].update(k_conditioned=(mode != "no"), k_conditioning="film")
-                    torch.save(state, checkpoint)
-                    restored = cpu_agent(cfg, directory)
-                    restored.load(checkpoint)
-                    obs = torch.randn(3, 2)
-                    torch.testing.assert_close(restored.lam(obs, obs, True, k=2)["next_obs_pred"],
-                                               agent.lam(obs, obs, True, k=2)["next_obs_pred"])
-                    if mode == "film":
-                        cfg.telawm["film_hidden_dim"] += 1
-                        with self.assertRaisesRegex(ValueError, "film_hidden_dim"):
-                            cpu_agent(cfg, directory).load(checkpoint)
-
-    def test_original_checkpoint_without_conditioning_metadata(self):
-        with TemporaryDirectory() as directory:
-            agent = cpu_agent(config(False), directory)
-            checkpoint = Path(directory) / 'original.pt'
-            agent.save(checkpoint)
-            state = torch.load(checkpoint)
-            del state['lam_conditioning']
-            torch.save(state, checkpoint)
-            restored = cpu_agent(config(False), directory)
-            restored.load(checkpoint)
-            obs = torch.randn(3, 2)
-            expected = agent.lam(obs, obs, True)['next_obs_pred']
-            torch.testing.assert_close(restored.lam(obs, obs, True)['next_obs_pred'], expected)
-            torch.testing.assert_close(restored.lam(obs, obs, True, k=100)['next_obs_pred'], expected)
-            self.assertEqual(restored.lam.encoder[0].in_features, 4)
-
 
 class EvaluationSweepTests(unittest.TestCase):
     def test_one_seed_per_k_and_video_outputs(self):
@@ -238,7 +175,7 @@ class EvaluationSweepTests(unittest.TestCase):
             cfg.eval_k_sweep = True
             cfg.num_eval_episodes, cfg.num_video_episodes = 3, 1
             cfg.save_video = True
-            agent = SimpleNamespace(lam=SimpleNamespace(k_conditioning="film", train_k_values=[2, 4, 7]), load=Mock())
+            agent = SimpleNamespace(lam=SimpleNamespace(train_k_values=[2, 4, 7]), load=Mock())
             calls = []
 
             def rollout(eval_cfg, env, current_agent):

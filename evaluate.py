@@ -128,8 +128,6 @@ def evaluate(cfg: dict):
     assert os.path.exists(cfg.eval_checkpoint), f'Checkpoint {cfg.eval_checkpoint} not found! Must be a valid filepath.'
     agent.load(cfg.eval_checkpoint)
 
-    if cfg.eval_k_sweep:
-        assert cfg.agent == 'telawm' and agent.lam.k_conditioning != "no", "K sweeps require a K-conditioned Te-LAWM"
     k_values = agent.lam.train_k_values if cfg.eval_k_sweep else [None]
     for k in k_values:
         if k is not None:

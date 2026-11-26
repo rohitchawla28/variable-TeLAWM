@@ -36,7 +36,7 @@ class LatentActionModel(nn.Module):
       - Decoder (forward dynamics):  D(s_{t+K} | s_t, z_t), used as the planning model
       - Prior over z: N(0, I), or a learned p(z_t | s_t) (learned_prior), used for the KL term during training and
         to sample latent actions at planning time.
-      - In film and concat modes, all three networks also receive K / max(train_k_values).
+      - Each hidden layer is modulated by FiLM using K / max(train_k_values).
     """
 
     def __init__(self, cfg, device=None):
@@ -50,97 +50,83 @@ class LatentActionModel(nn.Module):
         h_dim = cfg.telawm["h_dim"]
 
         #### K (lam timescale) ####
-        self.k_conditioning = cfg.telawm["k_conditioning"]
-        if self.k_conditioning not in ("no", "concat", "film"):
-            raise ValueError(f"Unknown K conditioning: {self.k_conditioning}")
-        self.train_k_values = list(cfg.telawm["train_k_values"]) if self.k_conditioning != "no" else []
-        self.k_scale = float(max(self.train_k_values)) if self.k_conditioning != "no" else 1.0
-
-        # k_input_dim = 0 for film conditioning mode or 1 for "concat" mode
-        k_input_dim = int(self.k_conditioning == "concat")
+        self.train_k_values = list(cfg.telawm["train_k_values"])
+        self.k_scale = float(max(self.train_k_values))
+        width = cfg.telawm["film_hidden_dim"]
 
         #### Dimensions ####
         self.obs_dim = cfg.obs_shape[-1]
         self.latent_action_dim = cfg.telawm["latent_dim"]
 
         #### Encoder ####
-        self.encoder = nn.Sequential(
-            nn.Linear(2 * self.obs_dim + k_input_dim, h_dim, device=device),
+        self.encoder = nn.ModuleList([
+            nn.Linear(2 * self.obs_dim, h_dim, device=device),
             nn.GELU(),
-            nn.LayerNorm(h_dim, device=device),
+            nn.LayerNorm(h_dim, elementwise_affine=False, device=device),
+            FiLM(width, h_dim, device),
             nn.Linear(h_dim, h_dim, device=device),
             nn.GELU(),
-            nn.LayerNorm(h_dim, device=device),
+            nn.LayerNorm(h_dim, elementwise_affine=False, device=device),
+            FiLM(width, h_dim, device),
             nn.Linear(h_dim, h_dim, device=device),
             nn.GELU(),
-            nn.LayerNorm(h_dim, device=device),
+            nn.LayerNorm(h_dim, elementwise_affine=False, device=device),
+            FiLM(width, h_dim, device),
             nn.Linear(h_dim, h_dim, device=device),
             nn.GELU(),
-            nn.LayerNorm(h_dim, device=device),
+            nn.LayerNorm(h_dim, elementwise_affine=False, device=device),
+            FiLM(width, h_dim, device),
             nn.Linear(h_dim, 2 * self.latent_action_dim, device=device),
-        )
+        ])
 
         #### Decoder ####
-        self.decoder = nn.Sequential(
-            nn.Linear(self.obs_dim + self.latent_action_dim + k_input_dim, h_dim, device=device),
+        self.decoder = nn.ModuleList([
+            nn.Linear(self.obs_dim + self.latent_action_dim, h_dim, device=device),
             nn.GELU(),
-            nn.LayerNorm(h_dim, device=device),
+            nn.LayerNorm(h_dim, elementwise_affine=False, device=device),
+            FiLM(width, h_dim, device),
             nn.Linear(h_dim, h_dim, device=device),
             nn.GELU(),
-            nn.LayerNorm(h_dim, device=device),
+            nn.LayerNorm(h_dim, elementwise_affine=False, device=device),
+            FiLM(width, h_dim, device),
             nn.Linear(h_dim, h_dim, device=device),
             nn.GELU(),
-            nn.LayerNorm(h_dim, device=device),
+            nn.LayerNorm(h_dim, elementwise_affine=False, device=device),
+            FiLM(width, h_dim, device),
             nn.Linear(h_dim, h_dim, device=device),
             nn.GELU(),
-            nn.LayerNorm(h_dim, device=device),
+            nn.LayerNorm(h_dim, elementwise_affine=False, device=device),
+            FiLM(width, h_dim, device),
             nn.Linear(h_dim, self.obs_dim, device=device),
-        )
+        ])
 
         #### Prior ####
         if self.learned_prior:
-            self.prior_policy = nn.Sequential(
-                nn.Linear(self.obs_dim + k_input_dim, h_dim, device=device),
+            self.prior_policy = nn.ModuleList([
+                nn.Linear(self.obs_dim, h_dim, device=device),
                 nn.GELU(),
-                nn.LayerNorm(h_dim, device=device),
+                nn.LayerNorm(h_dim, elementwise_affine=False, device=device),
+                FiLM(width, h_dim, device),
                 nn.Linear(h_dim, h_dim, device=device),
                 nn.GELU(),
-                nn.LayerNorm(h_dim, device=device),
+                nn.LayerNorm(h_dim, elementwise_affine=False, device=device),
+                FiLM(width, h_dim, device),
                 nn.Linear(h_dim, h_dim, device=device),
                 nn.GELU(),
-                nn.LayerNorm(h_dim, device=device),
+                nn.LayerNorm(h_dim, elementwise_affine=False, device=device),
+                FiLM(width, h_dim, device),
                 nn.Linear(h_dim, h_dim, device=device),
                 nn.GELU(),
-                nn.LayerNorm(h_dim, device=device),
+                nn.LayerNorm(h_dim, elementwise_affine=False, device=device),
+                FiLM(width, h_dim, device),
                 nn.Linear(h_dim, 2 * self.latent_action_dim, device=device),
-            )
+            ])
 
-        #### FiLM Conditioning for K ####
-        self.encoder_film = self.decoder_film = self.prior_film = None
-        if self.k_conditioning == "film":
-            width = cfg.telawm["film_hidden_dim"]
-            self.encoder_film = FiLM(width, h_dim, device)
-            self.decoder_film = FiLM(width, h_dim, device)
-            if self.learned_prior:
-                self.prior_film = FiLM(width, h_dim, device)
-
-    def _conditioned_forward(self, network, x, k, film):
-        """
-        Wrapper that allows FiLM conditioning for K, concatenation conditioning for K, or not conditioning on K.
-        """
-        
-        # The scale is fixed at training time, including when evaluation K changes.
-        if self.k_conditioning == "no":
-            return network(x)
+    def _forward_layers(self, network, x, k):
         k = torch.as_tensor(k, device=x.device, dtype=x.dtype).reshape(-1, 1).expand(x.shape[0], 1)
-        k = k / self.k_scale  # normalize K
-        if film is None:
-            return network(torch.cat([x, k], dim=-1))
-
-        for i, layer in enumerate(network):
-            x = layer(x)
-            if i == 2:  # Modulate once, after the first Linear -> GELU -> LayerNorm block.
-                x = film(x, k)
+        k = k / self.k_scale
+        for layer in network:
+            x = layer(x, k) if isinstance(layer, FiLM) else layer(x)
         return x
 
     def forward(self, obs: torch.Tensor, next_obs: torch.Tensor, deterministic: bool = False, k=None) -> Dict[str, Any]:
@@ -205,34 +191,33 @@ class LatentActionModel(nn.Module):
             "lam_p_mu_mean": out["p_mu"].mean() if self.learned_prior else None,
             "lam_p_var_mean": torch.exp(out["p_logvar"]).mean() if self.learned_prior else None,
         }
-        if self.k_conditioning != "no":
-            # Accept either one K for the whole batch or one K per pair; both become shape [B].
-            k = torch.as_tensor(k, device=obs.device).reshape(-1).expand(obs.shape[0])
-            for horizon in self.train_k_values:
-                mask = (k == horizon).float()  # Select only pairs sampled at this horizon.
-                count = mask.sum()
-                # Diagnostics only: detach gradients; an absent K gets count=0 and loss=0.
-                losses[f"lam_recon_k{horizon}"] = (recon_per_sample.detach() * mask).sum() / count.clamp(min=1)
-                losses[f"lam_kl_k{horizon}"] = (kl_per_sample.detach() * mask).sum() / count.clamp(min=1)
-                losses[f"lam_count_k{horizon}"] = count
+        # Accept either one K for the whole batch or one K per pair; both become shape [B].
+        k = torch.as_tensor(k, device=obs.device).reshape(-1).expand(obs.shape[0])
+        for horizon in self.train_k_values:
+            mask = (k == horizon).float()  # Select only pairs sampled at this horizon.
+            count = mask.sum()
+            # Diagnostics only: detach gradients; an absent K gets count=0 and loss=0.
+            losses[f"lam_recon_k{horizon}"] = (recon_per_sample.detach() * mask).sum() / count.clamp(min=1)
+            losses[f"lam_kl_k{horizon}"] = (kl_per_sample.detach() * mask).sum() / count.clamp(min=1)
+            losses[f"lam_count_k{horizon}"] = count
         return losses
 
     def inverse_dynamics(self, obs: torch.Tensor, next_obs: torch.Tensor, k=None) -> Dict[str, torch.Tensor]:
         """Posterior q(z | s_t, s_{t+K}): mean and (clamped) log-variance."""
-        h = self._conditioned_forward(self.encoder, torch.cat([obs, next_obs], dim=-1), k, self.encoder_film)
+        h = self._forward_layers(self.encoder, torch.cat([obs, next_obs], dim=-1), k)
         mu, logvar_raw = torch.chunk(h, 2, dim=-1)
         logvar = logvar_raw.clamp(min=-20.0, max=10.0)
         return {"mu": mu, "logvar": logvar}
 
     def forward_dynamics(self, obs: torch.Tensor, latent_action: torch.Tensor, k=None) -> torch.Tensor:
         """D(s_{t+K} | s_t, z_t): the predicted next state."""
-        return self._conditioned_forward(self.decoder, torch.cat([obs, latent_action], dim=-1), k, self.decoder_film)
+        return self._forward_layers(self.decoder, torch.cat([obs, latent_action], dim=-1), k)
 
     def policy(self, obs: torch.Tensor, k=None) -> Dict[str, torch.Tensor]:
         """Learned prior p(z | s_t): mean and (clamped) log-variance; empty without learned_prior."""
         if not self.learned_prior:
             return {}
-        h = self._conditioned_forward(self.prior_policy, obs, k, self.prior_film)
+        h = self._forward_layers(self.prior_policy, obs, k)
         mu, logvar_raw = torch.chunk(h, 2, dim=-1)
         logvar = logvar_raw.clamp(min=-20.0, max=10.0)
         return {"p_mu": mu, "p_logvar": logvar}
