@@ -58,6 +58,9 @@ class LatentActionModel(nn.Module):
         self.obs_dim = cfg.obs_shape[-1]
         self.latent_action_dim = cfg.telawm["latent_dim"]
 
+        # NOTE: LayerNorm(elementwise_affine=False) + FiLM == AdaLN
+            # Set elementwise_affine=False bc FiLM already does a conditioned learned affine transformation
+
         #### Encoder ####
         self.encoder = nn.ModuleList([
             nn.Linear(2 * self.obs_dim, h_dim, device=device),
@@ -123,6 +126,9 @@ class LatentActionModel(nn.Module):
             ])
 
     def _forward_layers(self, network, x, k):
+        """
+        Helper so we can pass in K for FiLM layers.
+        """
         k = torch.as_tensor(k, device=x.device, dtype=x.dtype).reshape(-1, 1).expand(x.shape[0], 1)
         k = k / self.k_scale
         for layer in network:
