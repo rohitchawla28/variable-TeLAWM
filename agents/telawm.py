@@ -11,6 +11,9 @@ from agents.modules.actor_critic import QNetwork, VNetwork, Actor
 from agents.modules.lam import LatentActionModel
 
 
+REPLAN_REASONS = ("start", "timeout", "reached")
+
+
 class TeLAWM(nn.Module):
     """
     Plans subgoals in the latent action space of a latent action model (LAM).
@@ -19,7 +22,7 @@ class TeLAWM(nn.Module):
       - Planning: sample z from the LAM prior, roll out with D for planning_steps steps, and take the subgoal from the
         trajectory with the highest value toward the goal; it is handed to an IQL low-level policy pi(a | s, subgoal).
       - obs=latent trains only the LAM; obs=rgb decodes its latent subgoals for a pixel low level.
-      - Training samples K per pair; planning uses the fixed lam_timescale.
+      - Training samples K per pair; planning defaults to lam_timescale.
     """
 
     def __init__(self, cfg):
@@ -160,7 +163,26 @@ class TeLAWM(nn.Module):
         return self.cfg.obs != 'latent'
 
     @torch.no_grad()
-    def act(self, td):
+    def replan_reason(self, td):
+        """Report the next control decision without changing rollout state."""
+        step = td["step"]
+        if self.disable_subgoal or step >= self.cfg.env_episode_length - 100:
+            return "direct"
+        obs = td["obs"].to(self.device, non_blocking=True)
+        goal = td["goal"].to(self.device, non_blocking=True)
+        if self.vf_detach(obs, goal).abs() < self.goal_vicinity_threshold:
+            return "direct"
+        if step == 0 or (self.subgoal_steps == "K" and self._plan_k is None):
+            return "start"
+        subgoal_steps = self._plan_k if self.subgoal_steps == "K" else self.subgoal_steps
+        if step - self._last_replan_step >= subgoal_steps:
+            return "timeout"
+        if self.vf_detach(obs, self._subgoal).abs() < self.subgoal_reached_threshold:
+            return "reached"
+        return "continue"
+
+    @torch.no_grad()
+    def act(self, td, k=None, replan_reason=None):
         td = td.to(self.device, non_blocking=True)
         step = td["step"]
         goal = td["goal"]
@@ -175,26 +197,18 @@ class TeLAWM(nn.Module):
             self._subgoal_samples = torch.zeros(self.n_sg_samples, plan_dim, device=obs.device, dtype=torch.float32)
             self._best_lam_traj = torch.zeros(self.planning_steps + 1, plan_dim, device=obs.device, dtype=torch.float32)
             self._last_replan_step = 0
+            self._plan_k = None
 
-        if self.disable_subgoal or (step >= (self.cfg.env_episode_length - 100)) or (self.vf_detach(obs, goal).abs() < self.goal_vicinity_threshold):
+        reason = self.replan_reason(td) if replan_reason is None else replan_reason
+        if reason == "direct":
             self._subgoal = goal.clone()
             self._last_replan_step = step
-
-        else:
-            # Replan at the start of the episode, after subgoal_steps steps (timeout), or when the current subgoal is
-            # reached according to the value function.
-            should_replan = False
-            if step == 0:
-                should_replan, reason = True, "start"
-            elif (step - self._last_replan_step) >= self.subgoal_steps:
-                should_replan, reason = True, "timeout"
-            elif self.vf_detach(obs, self._subgoal).abs() < self.subgoal_reached_threshold:
-                should_replan, reason = True, "reached"
-            if should_replan:
-                if self.debug_subgoals:
-                    print(f"Step {step} — replanning reason={reason}")
-                self._subgoal = self._plan_with_lam(obs, self._encode(obs), goal)
-                self._last_replan_step = step
+        elif reason in REPLAN_REASONS:
+            if self.debug_subgoals:
+                print(f"Step {step} — replanning reason={reason}")
+            self._plan_k = self.lam_timescale if k is None else k
+            self._subgoal = self._plan_with_lam(obs, self._encode(obs), goal, k=self._plan_k)
+            self._last_replan_step = step
 
         td["subgoal"] = self._subgoal
         td_out = self._act(td)
@@ -219,7 +233,7 @@ class TeLAWM(nn.Module):
         return z if self.ae is None else self.ae.decode(z)
 
     @torch.no_grad()
-    def _plan_with_lam(self, obs: torch.Tensor, obs_plan: torch.Tensor, goal: torch.Tensor) -> torch.Tensor:
+    def _plan_with_lam(self, obs: torch.Tensor, obs_plan: torch.Tensor, goal: torch.Tensor, k=None) -> torch.Tensor:
         """
         Plan by rolling out latent-action trajectories from the current obs using the LAM.
 
@@ -237,12 +251,14 @@ class TeLAWM(nn.Module):
             obs: current observation in the low level's space [1, *obs_shape]
             obs_plan: current state in the LAM's space [1, plan_dim] (obs itself unless obs=rgb)
             goal: goal to plan toward, in the low level's space [1, *obs_shape].
+            k: model horizon used for every prediction in this plan, defaulting to lam_timescale.
 
         Returns:
             chosen_subgoal: [1, *obs_shape] — the selected subgoal, in the low level's space.
         """
         horizon = self.planning_steps
         n_traj = self.n_sg_samples
+        k = self.lam_timescale if k is None else k
 
         # Initial states for all trajectories
         states = obs_plan.clone().repeat(n_traj, 1)  # [n_traj, obs_dim]
@@ -257,14 +273,14 @@ class TeLAWM(nn.Module):
 
         if self.latent_action_repeat:
             # Sample once from the prior given the initial states, then reuse.
-            out = lam_plan.sample_policy(states, k=self.lam_timescale)
+            out = lam_plan.sample_policy(states, k=k)
             latent = out["z"]  # [n_traj, latent_dim]
 
         for t in range(1, horizon + 1):
             if not self.latent_action_repeat:
-                out = lam_plan.sample_policy(states, k=self.lam_timescale)
+                out = lam_plan.sample_policy(states, k=k)
                 latent = out["z"]  # [n_traj, latent_dim]
-            states = lam_plan.forward_dynamics(states, latent, k=self.lam_timescale)  # [n_traj, obs_dim]
+            states = lam_plan.forward_dynamics(states, latent, k=k)  # [n_traj, obs_dim]
             traj_tensor[t] = states
 
         # traj_tensor shape: [T+1, n_traj, obs_dim]

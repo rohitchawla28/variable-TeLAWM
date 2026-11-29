@@ -14,7 +14,9 @@ CONSOLE_FORMAT = [
 	("episode", "E", "int"),
 	("step", "I", "int"),
 	("episode_reward", "R", "float"),
+	("episode_return", "R", "float"),
 	("overall_success", "S", "float"),
+	("success_rate", "S", "float"),
 	("overall_success_frac", "SF", "float"),
 	("elapsed_time", "T", "time"),
 ]
@@ -165,12 +167,15 @@ class Logger:
 		print(colored("Logs will be synced with wandb.", "blue", attrs=["bold"]))
 		self._wandb = wandb
 
-	def save_agent(self, agent, buffer, identifier='latest'):
+	def save_agent(self, agent, buffer=None, identifier='latest'):
 		if self._save_agent and agent:
 			fp = self._model_dir / f'{str(identifier)}.pt'
-			agent.save(fp, buffer.obs_mean, buffer.obs_std)
+			if buffer is None:
+				agent.save(fp)
+			else:
+				agent.save(fp, buffer.obs_mean, buffer.obs_std)
 
-	def finish(self, agent, buffer):
+	def finish(self, agent, buffer=None):
 		try:
 			self.save_agent(agent, buffer)
 		except Exception as e:
@@ -211,8 +216,7 @@ class Logger:
 				_d[category + "/" + k] = v
 			self._wandb.log(_d, step)
 			
-			if category == "eval" and self._save_video:
+			if category == "eval" and self._save_video and frames_list:
 				self._log_video(frames_list, step)
 
 		self._print(d, category)
-	

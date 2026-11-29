@@ -100,7 +100,7 @@ def eval_agent(cfg, env, agent):
 @hydra.main(config_name='config', config_path='.')
 def evaluate(cfg: dict):
     """
-    Script for evaluating an offline agent.
+    Evaluate an offline agent or a trained TeLAWM K selector.
 
     Most relevant args:
         `task`: environment/task name
@@ -112,6 +112,16 @@ def evaluate(cfg: dict):
     """
     assert torch.cuda.is_available()
     assert cfg.num_eval_episodes > 0, 'Must evaluate at least 1 episode.'
+    selector_path = cfg.get("online", {}).get("selector_checkpoint")
+    if selector_path:
+        from agents.k_selector import KSelector
+        from common.online import eval_selector, selector_k_values, validate_online_agent
+
+        validate_online_agent(cfg)
+        if cfg.eval_k_sweep or not cfg.eval_task_ids:
+            raise ValueError("Greedy selector evaluation requires eval_k_sweep=false and at least one task ID.")
+        if not cfg.run_suffix:
+            cfg.run_suffix = "online"
     cfg = parse_cfg(cfg)
     set_seed(cfg.seed)
     print(colored(f'Environment: {cfg.task}', 'blue', attrs=['bold']))
@@ -127,6 +137,12 @@ def evaluate(cfg: dict):
     agent = make_agent(cfg)
     assert os.path.exists(cfg.eval_checkpoint), f'Checkpoint {cfg.eval_checkpoint} not found! Must be a valid filepath.'
     agent.load(cfg.eval_checkpoint)
+    selector = None
+    if selector_path:
+        selector_path = cfg.work_dir / selector_path
+        selector, agent.subgoal_steps = KSelector.load(selector_path, cfg, agent.device)
+        selector_k_values(agent, selector.k_values)
+        agent.requires_grad_(False).eval()
 
     k_values = agent.lam.train_k_values if cfg.eval_k_sweep else [None]
     for k in k_values:
@@ -138,15 +154,21 @@ def evaluate(cfg: dict):
             set_seed(cfg.seed)
         log_dir = os.path.join(cfg.eval_log_dir, f'k{k}') if k is not None else cfg.eval_log_dir
 
-        # Use the original evaluation and video settings for every fixed K.
-        metrics, frames_list = eval_agent(cfg, env, agent)
+        if selector is not None:
+            metrics, frames_list = eval_selector(cfg, env, agent, selector)
+        else:
+            metrics, frames_list = eval_agent(cfg, env, agent)
         os.makedirs(log_dir, exist_ok=True)
 
         with open(os.path.join(log_dir, 'metrics.txt'), "w") as file:
             file.write(f"Evaluation Metrics\n\n")
             file.write(f"checkpoint: {cfg.eval_checkpoint}\n")
             file.write(f"seed: {cfg.seed}\n")
-            if cfg.agent == 'telawm':
+            if selector is not None:
+                file.write(f"selector_checkpoint: {selector_path}\n")
+                file.write(f"k_values: {selector.k_values}\n")
+                file.write(f"subgoal_steps: {agent.subgoal_steps}\n")
+            elif cfg.agent == 'telawm':
                 file.write(f"lam_timescale: {agent.lam_timescale}\n")
             file.write(f"{cfg.eval_variant_name}\n\n")
 
@@ -157,7 +179,7 @@ def evaluate(cfg: dict):
 
         print(f'Finished evaluating variant: {cfg.eval_variant_name}\n')
 
-        if cfg.save_video:
+        if cfg.save_video and frames_list:
             frames_array = frames_list_to_array(frames_list, n_cols=len(frames_list))
             frames_array = np.transpose(frames_array, (0, 2, 3, 1))
             clip = ImageSequenceClip([frames_array[i] for i in range(len(frames_array))], fps=15)

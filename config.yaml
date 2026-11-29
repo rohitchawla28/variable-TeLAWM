@@ -42,6 +42,22 @@ steps: 1_000_000
 batch_size: 1024  # [states: 1024, pixels: 256]
 lr: 0.0003
 grad_clip_norm: 20
+
+# Online DQN for state-based TeLAWM (train_online.py).
+online:
+  env_steps: 250_000
+  k_values: null  # default: ordered K values from the frozen LAM checkpoint
+  plan_cost: 0.01
+  h_dim: 128
+  lr: 0.0003
+  batch_size: 64
+  replay_capacity: 50_000
+  warmup_decisions: 500
+  epsilon_end: 0.05
+  epsilon_decay_decisions: 5_000
+  target_update_freq: 250
+  selector_checkpoint: null  # set in evaluate.py for greedy online evaluation
+
 # goal sampling
 # ogbench defaults: (0.2, 0.5, 0.3, true), (0.0, 1.0, 0.0, false)
 p_curgoal_value: 0.2
@@ -193,7 +209,7 @@ telawm:
   lam_timescale: 50  # k: the LAM learns (s_t, s_{t+k}) -> z and (s, z) -> s'
   film_hidden_dim: 64
   train_k_values: [10, 25, 50, 100]  # sampled uniformly during training; lam_timescale stays fixed at evaluation
-  subgoal_steps: 10  # test-time replan interval
+  subgoal_steps: 10  # max primitive steps before replanning, or K to use the selected horizon
   planning_steps: 2  # test-time
   n_sg_samples: 128  # test-time
   subgoal_reached_threshold: 10  # absolute difference value |V(obs,subgoal)| below which subgoal is considered reached for replanning purposes
