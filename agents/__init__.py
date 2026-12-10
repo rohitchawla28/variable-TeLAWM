@@ -10,9 +10,7 @@ from agents.ae import AE
 
 
 def make_agent(cfg):
-    """
-	Make an agent for offline training.
-	"""
+    """Build the agent, including the frozen TeLAWM planner for online DQN."""
     if cfg.agent == 'iql':
         agent = IQL(cfg)
     elif cfg.agent == 'tdmpc':
@@ -23,7 +21,7 @@ def make_agent(cfg):
         agent = HIQL(cfg)
     elif cfg.agent == 'sd':
         agent = SD(cfg)
-    elif cfg.agent == 'telawm':
+    elif cfg.agent in ('telawm', 'vtelawm', 'dqn'):
         agent = TeLAWM(cfg)
     elif cfg.agent == 'acwm':
         agent = ACWM(cfg)

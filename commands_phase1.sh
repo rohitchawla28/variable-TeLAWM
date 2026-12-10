@@ -57,10 +57,10 @@ python -u evaluate.py \
 # Run these sections independently of the baseline above. Use the same frozen IQL checkpoint.
 MULTIK_SEED=0
 MULTIK_RUN_SUFFIX=multik_filmAll
-MULTIK_CHECKPOINT=output/train/telawm_pointmaze-medium-navigate-v0_${MULTIK_SEED}_${MULTIK_RUN_SUFFIX}/models/latest.pt
+MULTIK_CHECKPOINT=output/train/vtelawm_pointmaze-medium-navigate-v0_${MULTIK_SEED}_${MULTIK_RUN_SUFFIX}/models/latest.pt
 
 python -u train.py \
-    task=pointmaze-medium-navigate-v0 obs=state agent=telawm \
+    task=pointmaze-medium-navigate-v0 obs=state agent=vtelawm \
     seed=${MULTIK_SEED} gamma=0.99 steps=1001000 \
     compile=false cudagraphs=false \
     "run_suffix=$MULTIK_RUN_SUFFIX" "wandb_name_suffix=_${MULTIK_RUN_SUFFIX}" \
@@ -76,7 +76,7 @@ python -u train.py \
 # Evaluate one fixed K from that checkpoint
 K=25
 python -u evaluate.py \
-    task=pointmaze-medium-navigate-v0 obs=state agent=telawm \
+    task=pointmaze-medium-navigate-v0 obs=state agent=vtelawm \
     seed=${MULTIK_SEED} gamma=0.99 compile=false cudagraphs=false \
     "run_suffix=${MULTIK_RUN_SUFFIX}_k${K}" "eval_checkpoint=$MULTIK_CHECKPOINT" \
     'eval_task_ids=[1,2,3,4,5]' num_eval_episodes=20 \
@@ -90,7 +90,7 @@ python -u evaluate.py \
 
 # Evaluate every trained K with the same seed and normal evaluation/video settings.
 python -u evaluate.py \
-    task=pointmaze-medium-navigate-v0 obs=state agent=telawm \
+    task=pointmaze-medium-navigate-v0 obs=state agent=vtelawm \
     seed=${MULTIK_SEED} gamma=0.99 compile=false cudagraphs=false \
     "run_suffix=${MULTIK_RUN_SUFFIX}_sweep" "eval_checkpoint=$MULTIK_CHECKPOINT" \
     eval_k_sweep=true 'eval_task_ids=[1,2,3,4,5]' num_eval_episodes=20 \

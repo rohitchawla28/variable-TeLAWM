@@ -1,5 +1,5 @@
 #!/bin/bash
-#SBATCH --job-name=vtelawm-online-pointmaze-navigate
+#SBATCH --job-name=dqn-pointmaze-navigate
 #SBATCH --partition=gpus
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
@@ -21,7 +21,11 @@ esac
 SEED=0
 SUBGOAL_STEPS=${2:-K}
 IQL_CHECKPOINT=output/train/iql_${TASK}_${SEED}_baseline/models/latest.pt
-MULTIK_CHECKPOINT=output/train/telawm_${TASK}_${SEED}_multik_filmAll/models/latest.pt
+MULTIK_CHECKPOINT=output/train/vtelawm_${TASK}_${SEED}_multik_filmAll/models/latest.pt
+# Reuse FilmAll checkpoints saved before the agent was renamed.
+if [[ ! -s "$MULTIK_CHECKPOINT" ]]; then
+    MULTIK_CHECKPOINT=output/train/telawm_${TASK}_${SEED}_multik_filmAll/models/latest.pt
+fi
 
 # Medium FilmAll can be trained with slurm/vtelawm_pointmaze_medium.slurm.
 for checkpoint in "$IQL_CHECKPOINT" "$MULTIK_CHECKPOINT"; do
@@ -35,7 +39,7 @@ source "$HOME/miniforge3/etc/profile.d/conda.sh"
 conda activate telawm
 
 python -u train_online.py \
-    "task=$TASK" obs=state agent=telawm "seed=$SEED" compile=false cudagraphs=false \
+    "task=$TASK" obs=state agent=dqn "seed=$SEED" compile=false cudagraphs=false \
     "checkpoint=$MULTIK_CHECKPOINT" "telawm.subgoal_steps=$SUBGOAL_STEPS" \
     telawm.latent_dim=2 telawm.learned_prior=true telawm.planning_steps=2 \
     telawm.planning_score=last telawm.subgoal_state=first telawm.n_sg_samples=128 \

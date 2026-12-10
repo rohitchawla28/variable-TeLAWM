@@ -24,7 +24,8 @@ Other Notes for Implementation
   - train/td_loss: Mean minibatch Huber loss  
   - train/mean_q_taken: predicted Q-value for the replayed action
 - For logging eval metrics in WandB:
-  - eval/success_rate: fraction of episodes that reach final before before timeout
+  - `eval/overall_success` reports the fraction of scored episodes that reach the final goal across all tasks.
+  - `eval/<task_name>_success` reports that fraction for each task using the offline evaluation naming convention.
   - eval/planner_calls_per_episode: Mean calls across all evaluation episodes, including failures
   - eval/k_fraction/<K>: Fraction of greedy decisions selecting each K. Reveals whether the DQN uses multiple timescales or settles on a single K
   - eval/steps_to_success: Mean primitive steps among successful episodes. Two policies can succeed with the same number of calls but take different-length paths.

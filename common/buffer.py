@@ -61,7 +61,7 @@ class Buffer():
 			self._geometric_dist = torch.distributions.Geometric(torch.tensor([1 - self.cfg.gamma], device=self._device))
 		# IQL n-step TD: sample a length-n trajectory window and aggregate into a 1-step batch
 		self.horizon = int(self.cfg.iql['n_step']) if self.cfg.agent == "iql" else 1
-		if self.cfg.agent == "telawm":
+		if self.cfg.agent in ("telawm", "vtelawm"):
 			self.train_k_values = self.cfg.telawm["train_k_values"]
 			assert self.train_k_values and all(type(k) is int and 0 < k < cfg.data_episode_length for k in self.train_k_values), "LAM horizons must fit within a sampled episode"
 
@@ -166,14 +166,15 @@ class Buffer():
 			episodes = self._buffer.sample().view(-1, self.cfg.data_episode_length)
 		# upper bound for start index: need idxs + max_offset within episode
 		max_offset = self.horizon
-		if self.cfg.agent == "telawm":
+		sample_lam = self.cfg.agent in ("telawm", "vtelawm")
+		if sample_lam:
 			k_values = torch.tensor(self.train_k_values, device=self._storage_device)
 			# Draw one independent, uniformly chosen K per batch element.
 			lam_k = k_values[torch.randint(len(k_values), (self.cfg.batch_size,), device=self._storage_device)]
 		if self.cfg.agent in ["acwm", "lacwm"]:
 			agent_cfg = self.cfg.acwm if self.cfg.agent == "acwm" else self.cfg.lacwm
 			max_offset = max(max_offset, self.horizon - 1 + agent_cfg["wm_timescale"])
-		if self.cfg.agent == "telawm":
+		if sample_lam:
 			# Sample K first, then a valid t for that K; short horizons can use later states.
 			# floor(U * (L - K)) samples t in [0, L - K - 1], so t + K stays inside the episode window.
 			idxs = (torch.rand(self.cfg.batch_size, device=self._storage_device) * (self.cfg.data_episode_length - lam_k)).long()
@@ -229,7 +230,7 @@ class Buffer():
 		# at it (min(t+k, g)); random goals come from other episodes, so there it is capped at the episode end instead.
 		uses_policy_subgoal = (
 			self.cfg.agent in ["saw", "hiql", "sd"]
-			or (self.cfg.agent in ["iql", "telawm", "acwm", "lacwm"] and self.cfg.pi_subgoal)
+			or (self.cfg.agent in ["iql", "telawm", "vtelawm", "acwm", "lacwm"] and self.cfg.pi_subgoal)
 		)
 		if uses_policy_subgoal:
 			subgoal_idxs = slice_idxs + self.cfg.subgoal_k
@@ -251,7 +252,7 @@ class Buffer():
 			td["sd_next_obs"] = self._obs_at(episodes, batch_idxs, sd_subgoal_idxs)
 
 		# Exact TeLAWM pairs: the start-index range already leaves room for each K.
-		if self.cfg.agent == "telawm":
+		if sample_lam:
 			lam_idxs = (idxs + lam_k).unsqueeze(1)  # No clamping: the target must be exactly K steps ahead.
 			td["lam_next_obs"] = self._obs_at(episodes, batch_idxs, lam_idxs)  # (batch_size, 1, obs_dim)
 			# Store raw K for conditioning; squeeze(1) below turns [B, 1, 1] into [B, 1].

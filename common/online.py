@@ -27,8 +27,8 @@ class EpisodeResult:
 
 
 def validate_online_agent(cfg):
-    if cfg.agent != "telawm" or cfg.obs != "state":
-        raise ValueError("Online K selection requires agent=telawm and obs=state.")
+    if cfg.agent not in ("dqn", "telawm") or cfg.obs != "state":
+        raise ValueError("Online K selection requires agent=dqn and obs=state.")
 
 
 def selector_k_values(agent, requested):
@@ -102,6 +102,8 @@ def rollout_episode(cfg, env, agent, k_values, select, max_steps, record=None,
 def eval_selector(cfg, env, agent, selector):
     """Evaluate greedy K decisions with the training seed and independent RNG state."""
     episodes, frames = [], []
+    metrics = {}
+    task_infos = env.unwrapped.task_infos if hasattr(env.unwrapped, 'task_infos') else env.task_infos
     video_episodes = cfg.num_video_episodes if cfg.save_video else 0
     python_state, numpy_state = random.getstate(), np.random.get_state()
     try:
@@ -112,6 +114,7 @@ def eval_selector(cfg, env, agent, selector):
             env.action_space.seed(cfg.seed)
             seed = cfg.seed
             for task_id in cfg.eval_task_ids:
+                task_successes = 0
                 for i in range(cfg.num_eval_episodes + video_episodes):
                     should_render = i >= cfg.num_eval_episodes
                     episode = rollout_episode(
@@ -123,6 +126,9 @@ def eval_selector(cfg, env, agent, selector):
                         frames.append(np.array(episode.frames))
                     else:
                         episodes.append(episode)
+                        task_successes += episode.success
+                task_name = task_infos[task_id - 1]["task_name"]
+                metrics[f"{task_name}_success"] = task_successes / cfg.num_eval_episodes
     finally:
         random.setstate(python_state)
         np.random.set_state(numpy_state)
@@ -134,8 +140,8 @@ def eval_selector(cfg, env, agent, selector):
     intervals = [steps for e in episodes for steps in e.interval_steps]
     planner_calls = sum(k_counts.values())
     replans = sum(max(0, sum(e.k_counts.values()) - 1) for e in episodes)
-    metrics = dict(
-        success_rate=len(successes) / len(episodes),
+    metrics.update(
+        overall_success=len(successes) / len(episodes),
         planner_calls_per_episode=planner_calls / len(episodes),
         steps_to_success=sum(successes) / len(successes) if successes else math.nan,
         mean_interval_steps=sum(intervals) / len(intervals) if intervals else math.nan,
@@ -179,6 +185,10 @@ class OnlineTrainer:
     def save(self, path):
         self.selector.save(path, self.agent.subgoal_steps)
 
+    def _log_eval(self, step):
+        metrics, frames = eval_selector(self.cfg, self.eval_env, self.agent, self.selector)
+        self.logger.log(dict(metrics, step=step), "eval", frames)
+
     def train(self):
         budget = self.cfg.online["env_steps"]
         step = 0
@@ -186,6 +196,7 @@ class OnlineTrainer:
         next_eval = self.cfg.eval_freq if self.cfg.eval_freq > 0 else budget
         seed = self.cfg.seed
         self.env.action_space.seed(seed)
+        self._log_eval(step)
 
         while step < budget:
             episode = rollout_episode(self.cfg, self.env, self.agent, self.selector.k_values,
@@ -201,8 +212,7 @@ class OnlineTrainer:
             self.logger.log(metrics, "train")
 
             if step >= next_eval or step == budget:
-                metrics, frames = eval_selector(self.cfg, self.eval_env, self.agent, self.selector)
-                self.logger.log(dict(metrics, step=step), "eval", frames)
+                self._log_eval(step)
                 if step < budget:
                     self.logger.save_agent(self)
                     next_eval = (step // self.cfg.eval_freq + 1) * self.cfg.eval_freq

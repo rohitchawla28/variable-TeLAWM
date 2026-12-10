@@ -23,7 +23,7 @@ RUN_SUFFIX=multik_filmAll
 EVAL_K=100
 
 common_args=(
-    "task=$TASK" obs=state agent=telawm "seed=$SEED" compile=false cudagraphs=false
+    "task=$TASK" obs=state agent=vtelawm "seed=$SEED" compile=false cudagraphs=false
     telawm.latent_dim=2 telawm.learned_prior=true telawm.beta_kl=0.004
     telawm.planning_steps=2 telawm.subgoal_state=first telawm.n_sg_samples=128
     telawm.subgoal_reached_threshold=3 telawm.goal_vicinity_threshold=30
@@ -36,7 +36,7 @@ python -u train.py "${common_args[@]}" steps=1001000 eval_freq=100000 \
     "run_suffix=$RUN_SUFFIX" "wandb_name_suffix=_${RUN_SUFFIX}" \
     'telawm.train_k_values=[10,25,50,100]' "telawm.lam_timescale=$EVAL_K" "telawm.subgoal_steps=$EVAL_K"
 
-CHECKPOINT=output/train/telawm_${TASK}_${SEED}_${RUN_SUFFIX}/models/latest.pt
+CHECKPOINT=output/train/vtelawm_${TASK}_${SEED}_${RUN_SUFFIX}/models/latest.pt
 for K in 10 25 50 100; do
     python -u evaluate.py "${common_args[@]}" "eval_checkpoint=$CHECKPOINT" \
         "run_suffix=${RUN_SUFFIX}_sweep_steps_k${K}" "telawm.lam_timescale=$K" "telawm.subgoal_steps=$K" \

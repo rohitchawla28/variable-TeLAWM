@@ -13,16 +13,16 @@ import torch
 from omegaconf import OmegaConf
 from tensordict import TensorDict, from_modules
 
+from agents import make_agent
 from agents.modules.actor_critic import Actor, QNetwork, VNetwork
 from agents.modules.lam import FiLM, LatentActionModel
-from agents.telawm import TeLAWM
 from common.buffer import Buffer
 from common.utils.parser import cfg_to_dataclass
 
 
 def config():
     cfg = cfg_to_dataclass(OmegaConf.load(Path(__file__).resolve().parents[1] / 'config.yaml'))
-    cfg.agent, cfg.obs_shape, cfg.action_dim = 'telawm', (2,), 2
+    cfg.agent, cfg.obs_shape, cfg.action_dim = 'vtelawm', (2,), 2
     cfg.compile = cfg.cudagraphs = False
     cfg.geom_sample_value = cfg.geom_sample_policy = False
     cfg.pi_subgoal = False
@@ -43,7 +43,7 @@ def cpu_agent(cfg, directory):
         for cls in (Actor, QNetwork, VNetwork, LatentActionModel):
             stack.enter_context(patch(f'agents.telawm.{cls.__name__}',
                 side_effect=lambda cfg, device=None, cls=cls: cls(cfg, 'meta' if device == 'meta' else 'cpu')))
-        agent = TeLAWM(cfg)
+        agent = make_agent(cfg)
     agent.device = torch.device('cpu')
     return agent
 
@@ -58,6 +58,7 @@ class VariableTimescaleTests(unittest.TestCase):
             for lazy in (False, True):
                 with self.subTest(horizons=horizons, lazy=lazy):
                     cfg = config()
+                    cfg.agent = "telawm" if len(horizons) == 1 else "vtelawm"
                     cfg.telawm["train_k_values"] = horizons
                     cfg.buffer_lazy_gather = lazy
                     # Each observation records its episode ID and time index.
@@ -128,6 +129,7 @@ class VariableTimescaleTests(unittest.TestCase):
     def test_checkpoint_planning_and_frozen_iql(self):
         with TemporaryDirectory() as directory:
             cfg = config()
+            cfg.agent = "telawm"  # Checkpoints saved under the earlier label still load.
             agent = cpu_agent(cfg, directory)
             frozen = {name: {key: value.detach().clone() for key, value in getattr(agent, name).named_parameters()}
                       for name in ('pi', 'vf', 'qnet_params')}

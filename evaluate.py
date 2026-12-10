@@ -113,13 +113,13 @@ def evaluate(cfg: dict):
     assert torch.cuda.is_available()
     assert cfg.num_eval_episodes > 0, 'Must evaluate at least 1 episode.'
     selector_path = cfg.get("online", {}).get("selector_checkpoint")
-    if selector_path:
+    if cfg.agent == "dqn" or selector_path:
         from agents.k_selector import KSelector
         from common.online import eval_selector, selector_k_values, validate_online_agent
 
         validate_online_agent(cfg)
-        if cfg.eval_k_sweep or not cfg.eval_task_ids:
-            raise ValueError("Greedy selector evaluation requires eval_k_sweep=false and at least one task ID.")
+        if not selector_path or cfg.eval_k_sweep or not cfg.eval_task_ids:
+            raise ValueError("Greedy selector evaluation requires online.selector_checkpoint, eval_k_sweep=false, and at least one task ID.")
         if not cfg.run_suffix:
             cfg.run_suffix = "online"
     cfg = parse_cfg(cfg)
@@ -168,7 +168,7 @@ def evaluate(cfg: dict):
                 file.write(f"selector_checkpoint: {selector_path}\n")
                 file.write(f"k_values: {selector.k_values}\n")
                 file.write(f"subgoal_steps: {agent.subgoal_steps}\n")
-            elif cfg.agent == 'telawm':
+            elif cfg.agent in ('telawm', 'vtelawm'):
                 file.write(f"lam_timescale: {agent.lam_timescale}\n")
             file.write(f"{cfg.eval_variant_name}\n\n")
 

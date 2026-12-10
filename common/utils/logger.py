@@ -16,7 +16,6 @@ CONSOLE_FORMAT = [
 	("episode_reward", "R", "float"),
 	("episode_return", "R", "float"),
 	("overall_success", "S", "float"),
-	("success_rate", "S", "float"),
 	("overall_success_frac", "SF", "float"),
 	("elapsed_time", "T", "time"),
 ]

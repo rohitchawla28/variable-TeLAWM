@@ -21,6 +21,7 @@ from test_variable_timescale import config, cpu_agent
 
 def online_config():
     cfg = config()
+    cfg.agent = "dqn"
     cfg.seed = 0
     cfg.env_episode_length = 1000
     cfg.online.update(batch_size=2, warmup_decisions=2, epsilon_decay_decisions=2,
@@ -33,6 +34,8 @@ class ScriptedEnv:
         self.observations = observations
         self.success = success
         self.action_space = Mock()
+        self.unwrapped = self
+        self.task_infos = [{"task_name": "easy_path"}, {"task_name": "hard_path"}]
 
     def reset(self, **kwargs):
         self.steps = 0
@@ -145,26 +148,30 @@ class OnlineRolloutTests(unittest.TestCase):
             self.assertTrue(all(call.kwargs["k"] == 4 for call in prior.call_args_list + dynamics.call_args_list))
             self.assertEqual(self.agent.lam_timescale, 2)
 
-    def test_eval_excludes_videos_and_has_no_updates(self):
-        class EnvWithFailedVideos(ScriptedEnv):
+    def test_eval_reports_task_success_and_excludes_videos(self):
+        class EnvWithTaskOutcomes(ScriptedEnv):
             def reset(self, **kwargs):
-                self.success = not kwargs["options"]["render_goal"]
+                options = kwargs["options"]
+                self.success = (options["task_id"] == 1) != options["render_goal"]
                 return super().reset(**kwargs)
 
         selector = SimpleNamespace(k_values=[2, 4], select=Mock(return_value=0), update=Mock())
-        self.cfg.eval_task_ids = [1]
+        self.cfg.eval_task_ids = [2, 1]
         self.cfg.num_eval_episodes = self.cfg.num_video_episodes = 1
         self.cfg.save_video = True
         python_state, numpy_state, torch_state = random.getstate(), np.random.get_state(), torch.get_rng_state()
         with patch("common.online.get_vis_info"), patch("common.online.visualize_frame",
                                                        return_value=np.zeros((2, 2, 3), np.uint8)):
-            metrics, frames = eval_selector(self.cfg, EnvWithFailedVideos([0, 0, 0]), self.agent, selector)
-        self.assertEqual(metrics["success_rate"], 1.)
+            metrics, frames = eval_selector(self.cfg, EnvWithTaskOutcomes([0, 0, 0]), self.agent, selector)
+        self.assertEqual(metrics["easy_path_success"], 1.)
+        self.assertEqual(metrics["hard_path_success"], 0.)
+        self.assertEqual(metrics["overall_success"], 0.5)
+        self.assertNotIn("success_rate", metrics)
         self.assertEqual(metrics["planner_calls_per_episode"], 1.)
         self.assertEqual(metrics["steps_to_success"], 2.)
         self.assertEqual(metrics["k_fraction/2"], 1.)
         self.assertEqual(metrics["k_fraction/4"], 0.)
-        self.assertEqual(len(frames), 1)
+        self.assertEqual(len(frames), 2)
         selector.update.assert_not_called()
         self.assertEqual(random.getstate(), python_state)
         np.testing.assert_equal(np.random.get_state(), numpy_state)
@@ -181,17 +188,29 @@ class OnlineRolloutTests(unittest.TestCase):
         original = {name: param.detach().clone() for name, param in self.agent.named_parameters()}
         train_env = ScriptedEnv([0] * 8)
         logger = Mock()
+        eval_progress = []
+
+        def record_eval_progress(metrics, category, frames=None):
+            if category == "eval":
+                eval_progress.append((metrics["step"], getattr(train_env, "steps", 0), selector.updates))
+
+        logger.log.side_effect = record_eval_progress
         trainer = OnlineTrainer(self.cfg, train_env, ScriptedEnv([0, 0]), self.agent, selector, logger)
         trainer.train()
+        self.assertEqual(eval_progress, [(0, 0, 0), (4, 4, 1)])
         self.assertEqual(train_env.steps, 4)
         self.assertEqual(len(trainer.replay), 3)
         self.assertEqual(selector.updates, 1)
         self.assertEqual(trainer.epsilon(), 0.525)
-        train_metrics, category = logger.log.call_args_list[0].args
+        train_metrics, category = logger.log.call_args_list[1].args
         self.assertEqual(category, "train")
         self.assertEqual(train_metrics["env_steps"], 4)
         self.assertEqual(train_metrics["planner_calls"], 4)
-        self.assertEqual(logger.log.call_args.args[0]["step"], 4)
+        eval_metrics, category, _ = logger.log.call_args.args
+        self.assertEqual(category, "eval")
+        self.assertEqual(eval_metrics["step"], 4)
+        self.assertEqual(eval_metrics["overall_success"], 1.)
+        self.assertEqual(eval_metrics["easy_path_success"], 1.)
         for name, param in self.agent.named_parameters():
             torch.testing.assert_close(param, original[name], rtol=0, atol=0)
 
@@ -205,7 +224,7 @@ class OnlineRolloutTests(unittest.TestCase):
 
         def make_cfg():
             cfg = OmegaConf.load(Path(__file__).resolve().parents[1] / "config.yaml")
-            cfg.task, cfg.agent, cfg.seed = "pointmaze-medium-navigate-v0", "telawm", 0
+            cfg.task, cfg.agent, cfg.seed = "pointmaze-medium-navigate-v0", "dqn", 0
             cfg.eval_task_ids, cfg.num_eval_episodes = [1], 1
             cfg.enable_wandb = cfg.save_video = False
             cfg.online.env_steps = 3
@@ -223,11 +242,13 @@ class OnlineRolloutTests(unittest.TestCase):
         train_cfg.online.k_values = [4, 2]
         with patch("torch.cuda.is_available", return_value=True), \
                 patch("hydra.utils.get_original_cwd", return_value=directory), \
-                patch.object(train_cli, "make_agent", return_value=self.agent), \
+                patch.object(train_cli, "make_agent", return_value=self.agent) as make_agent, \
                 patch.object(train_cli, "make_env", side_effect=make_env):
             train_cli.train_online.__wrapped__(train_cfg)
+        parsed = make_agent.call_args.args[0]
+        self.assertEqual(parsed.exp_name + parsed.wandb_name_suffix, "dqn_pointmaze-medium-navigate-v0_online_stepsK")
 
-        suffix = "telawm_pointmaze-medium-navigate-v0_0_online_stepsK"
+        suffix = "dqn_pointmaze-medium-navigate-v0_0_online_stepsK"
         checkpoint = directory / "output" / "train" / suffix / "models" / "latest.pt"
         self.assertTrue(checkpoint.exists())
 
@@ -244,7 +265,8 @@ class OnlineRolloutTests(unittest.TestCase):
         metrics = (directory / "output" / "eval" / suffix / "metrics.txt").read_text()
         self.assertIn("k_values: [4, 2]", metrics)
         self.assertIn("subgoal_steps: K", metrics)
-        self.assertIn("success_rate: 1.0", metrics)
+        self.assertIn("overall_success: 1.0", metrics)
+        self.assertIn("easy_path_success: 1.0", metrics)
 
 
 class SelectorTests(unittest.TestCase):

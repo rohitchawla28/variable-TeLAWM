@@ -8,7 +8,7 @@ import cv2
 
 
 # agents that hand subgoals to a low-level policy; their subgoals are drawn on evaluation frames
-SUBGOAL_AGENTS = ('telawm', 'hiql', 'lacwm', 'acwm', 'sd')
+SUBGOAL_AGENTS = ('telawm', 'vtelawm', 'dqn', 'hiql', 'lacwm', 'acwm', 'sd')
 
 
 def set_seed(seed):

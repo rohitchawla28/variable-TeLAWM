@@ -23,7 +23,7 @@ MULTIK_SEED=0
 MULTIK_RUN_SUFFIX=multik_filmAll
 
 python -u train.py \
-    task=pointmaze-medium-navigate-v0 obs=state agent=telawm \
+    task=pointmaze-medium-navigate-v0 obs=state agent=vtelawm \
     seed=${MULTIK_SEED} gamma=0.99 steps=1001000 \
     compile=false cudagraphs=false \
     "run_suffix=$MULTIK_RUN_SUFFIX" "wandb_name_suffix=_${MULTIK_RUN_SUFFIX}" \
@@ -37,10 +37,10 @@ python -u train.py \
     telawm.pretrained_policy=true "telawm.policy_chkpt=$IQL_CHECKPOINT"
 
 
-MULTIK_CHECKPOINT=output/train/telawm_pointmaze-medium-navigate-v0_${MULTIK_SEED}_${MULTIK_RUN_SUFFIX}/models/latest.pt
+MULTIK_CHECKPOINT=output/train/vtelawm_pointmaze-medium-navigate-v0_${MULTIK_SEED}_${MULTIK_RUN_SUFFIX}/models/latest.pt
 
 python -u evaluate.py \
-    task=pointmaze-medium-navigate-v0 obs=state agent=telawm \
+    task=pointmaze-medium-navigate-v0 obs=state agent=vtelawm \
     seed=${MULTIK_SEED} gamma=0.99 compile=false cudagraphs=false \
     "run_suffix=${MULTIK_RUN_SUFFIX}_sweep" "eval_checkpoint=$MULTIK_CHECKPOINT" \
     eval_k_sweep=true 'eval_task_ids=[1,2,3,4,5]' num_eval_episodes=20 \

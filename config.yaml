@@ -29,7 +29,7 @@ gamma: 0.99
 # evaluation
 eval_checkpoint: output/train/path/to/file.pt
 eval_variant_name: ""
-eval_freq: 100_000  # during training
+eval_freq: 50_000  # during training
 num_eval_episodes: 20
 num_video_episodes: 1
 video_frame_skip: 3
@@ -70,7 +70,7 @@ p_randgoal_policy: 0.0
 geom_sample_policy: false
 
 # agent
-agent: iql  # [iql, tdmpc, saw, hiql, sd, telawm, acwm, lacwm, ae]
+agent: iql  # [iql, tdmpc, saw, hiql, sd, telawm, acwm, lacwm, ae, vtelawm, dqn]
 train_from_checkpoint: false
 checkpoint: output/train/path/to/file.pt
 

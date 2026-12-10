@@ -93,6 +93,8 @@ The OGBench datasets are downloaded automatically on first use to `datasets/data
 | Agent (`agent=`) | Description |
 |------------------|-------------|
 | `telawm`         | **Te-LAWM (ours)**: generates subgoals by rolling out a prior policy over temporally-extended latent actions in the Te-LAWM, for an IQL low-level policy |
+| `vtelawm`        | Offline variable-timescale Te-LAWM trained across multiple K values with `train.py` |
+| `dqn`            | Online K selector trained with `train_online.py` using a frozen variable-timescale Te-LAWM |
 | `iql`            | Goal-conditioned implicit Q-learning; also provides the frozen value function and low-level policy to other methods |
 | `tdmpc`          | TD-MPC-style planning with a learned world model |
 | `saw`            | Subgoal-advantage-weighted policy bootstrapping |

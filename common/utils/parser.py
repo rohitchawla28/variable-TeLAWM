@@ -62,8 +62,9 @@ def parse_cfg(cfg: OmegaConf) -> OmegaConf:
 	assert cfg.obs in ['state', 'rgb', 'latent']
 	
 	# Agent
-	assert cfg.agent in ['iql', 'tdmpc', 'saw', 'hiql', 'telawm', 'acwm', 'lacwm', 'sd', 'ae']
-	agent_cfg = {'iql': cfg.iql, 'tdmpc': cfg.tdmpc, 'saw': cfg.saw, 'hiql': cfg.hiql, 'telawm': cfg.telawm, 'acwm': cfg.acwm, 'lacwm': cfg.lacwm, 'sd': cfg.sd, 'ae': cfg.ae}.get(cfg.agent, {})
+	agent_config_name = 'telawm' if cfg.agent in ('vtelawm', 'dqn') else cfg.agent
+	assert agent_config_name in ['iql', 'tdmpc', 'saw', 'hiql', 'telawm', 'acwm', 'lacwm', 'sd', 'ae']
+	agent_cfg = {'iql': cfg.iql, 'tdmpc': cfg.tdmpc, 'saw': cfg.saw, 'hiql': cfg.hiql, 'telawm': cfg.telawm, 'acwm': cfg.acwm, 'lacwm': cfg.lacwm, 'sd': cfg.sd, 'ae': cfg.ae}.get(agent_config_name, {})
 	cfg.vf_chkpt = agent_cfg.get("vf_chkpt")
 	cfg.policy_chkpt = agent_cfg.get("policy_chkpt")
 	cfg.tau = agent_cfg.get("tau")
