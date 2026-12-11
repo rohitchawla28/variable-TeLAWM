@@ -12,8 +12,7 @@
 
 set -euo pipefail
 
-source "$HOME/miniforge3/etc/profile.d/conda.sh"
-conda activate telawm
+source slurm/conda_env.sh
 
 SEED=0
 TASK=pointmaze-large-navigate-v0

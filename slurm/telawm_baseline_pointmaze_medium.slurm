@@ -12,8 +12,7 @@
 
 set -euo pipefail
 
-source "$HOME/miniforge3/etc/profile.d/conda.sh"
-conda activate telawm
+source slurm/conda_env.sh
 
 IQL_SEED=0
 IQL_RUN_SUFFIX=baseline

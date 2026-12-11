@@ -54,8 +54,7 @@ else
     OFFLINE_SUBGOAL_STATE=final
 fi
 
-source "$HOME/miniforge3/etc/profile.d/conda.sh"
-conda activate telawm
+source slurm/conda_env.sh
 
 IQL_CHECKPOINT=output/train/iql_${TASK}_${SEED}_baseline/models/latest.pt
 VTELAWM_CHECKPOINT=output/train/vtelawm_${TASK}_${SEED}_multik_filmAll/models/latest.pt

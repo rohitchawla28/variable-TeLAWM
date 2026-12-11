@@ -35,8 +35,7 @@ for checkpoint in "$IQL_CHECKPOINT" "$MULTIK_CHECKPOINT"; do
     fi
 done
 
-source "$HOME/miniforge3/etc/profile.d/conda.sh"
-conda activate telawm
+source slurm/conda_env.sh
 
 python -u train_online.py \
     "task=$TASK" obs=state agent=dqn "seed=$SEED" compile=false cudagraphs=false \
