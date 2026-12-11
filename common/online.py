@@ -51,6 +51,7 @@ def rollout_episode(cfg, env, agent, k_values, select, max_steps, record=None,
     goal = (goal_info["goal"].unsqueeze(0) - obs_mean) / obs_std
     episode = EpisodeResult()
     pending = None
+    active_k = None
     plan_cost = cfg.online["plan_cost"]
 
     def finish_decision(next_x, terminal=False):
@@ -74,8 +75,11 @@ def rollout_episode(cfg, env, agent, k_values, select, max_steps, record=None,
                 episode.subgoal_replans += int(reason == "reached")
             index = select(x)
             k = k_values[index]
+            active_k = k
             pending = (x, index, step)
             episode.k_counts[k] += 1
+        elif reason == "direct":
+            active_k = None
 
         action, act_info = agent.act(td, k=k, replan_reason=reason)
         obs, _, terminated, truncated, info = env.step(action.squeeze(0).cpu())
@@ -84,6 +88,10 @@ def rollout_episode(cfg, env, agent, k_values, select, max_steps, record=None,
         episode.done = episode.success or terminated or truncated
         if should_render and (step % cfg.video_frame_skip == 0 or episode.done):
             vis_info = get_vis_info(cfg, step, goal, obs, obs_mean, obs_std, agent, act_info)
+            if active_k is not None and "maze" in cfg.task:
+                vis_info["plan_k"] = active_k
+                if agent.planning_steps >= 2:
+                    vis_info["second_subgoal"] = act_info["lam_traj"][2]
             episode.frames.append(visualize_frame(env, goal_info, vis_info))
         if episode.done:
             if pending is not None:

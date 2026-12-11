@@ -1,6 +1,7 @@
 """OGBench environment wrapper: torch I/O, the supervised goal reward for the replay buffer, and evaluation rendering."""
 
 from collections import defaultdict
+import cv2
 import numpy as np
 import torch
 
@@ -180,10 +181,18 @@ class OGBenchWrapper(gym.Wrapper):
 				if subgoal_samples is not None:
 					unnormalized_subgoal_samples = self._unnormalize(subgoal_samples, info)
 					frame = plot_states_xy_on_maze(frame, unnormalized_subgoal_samples, color=(255, 255, 255), maze_type=maze_type, alpha=0.25, radius=2 * px_scale)
+				second_subgoal = info.get("second_subgoal")
+				if second_subgoal is not None:
+					unnormalized_second_subgoal = self._unnormalize(second_subgoal, info)
+					frame = plot_state_xy_on_maze(frame, unnormalized_second_subgoal, color=(255, 165, 0), maze_type=maze_type, width=W, height=H, radius=3 * px_scale)
 				unnormalized_subgoal = self._unnormalize(subgoal, info)
 				frame = plot_state_xy_on_maze(frame, unnormalized_subgoal, color=(0, 255, 0), maze_type=maze_type, width=W, height=H, alpha=1.0, radius=3 * px_scale)
 			if self.cfg.agent == 'tdmpc':
 				frame = plot_plan_on_maze(frame, info)
+			if info.get("plan_k") is not None:
+				label = f"K={info['plan_k']}"
+				cv2.putText(frame, label, (6, 16), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 0, 0), 3, cv2.LINE_AA)
+				cv2.putText(frame, label, (6, 16), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (255, 255, 255), 1, cv2.LINE_AA)
 
 		elif 'soccer' in self.cfg.task:
 			frame = super().render().copy()
